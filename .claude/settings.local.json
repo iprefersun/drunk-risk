@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(Start-Process *)",
+      "PowerShell(Start-Process \"C:\\\\FOW\\\\index.html\")",
+      "Bash(npx serve *)",
+      "Bash(git init *)",
+      "Bash(git add *)"
+    ]
+  }
+}

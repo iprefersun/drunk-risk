@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Drunk Risk</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Black+Ops+One&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- ======================================================
+       SETUP SCREEN
+       Players add names + choose factions before the game starts.
+       ====================================================== -->
+  <div id="screen-setup" class="screen active">
+    <div class="setup-header">
+      <h1 class="game-title">DRUNK RISK</h1>
+      <p class="tagline">Pass. Play. Perish.</p>
+    </div>
+    <div id="player-list">
+      <!-- Player rows injected by renderSetupScreen() in game.js -->
+    </div>
+    <div class="setup-footer">
+      <button id="btn-add-player" onclick="addPlayerRow()">+ ADD PLAYER</button>
+      <div id="setup-error" class="setup-error"></div>
+      <button id="btn-start-game" onclick="handleStartGame()">START GAME</button>
+    </div>
+  </div>
+
+  <!-- ======================================================
+       PASS SCREEN
+       Shown between every phase that requires a device handoff.
+       Requires a deliberate button press — no accidental skips.
+       ====================================================== -->
+  <div id="screen-pass" class="screen">
+    <div class="pass-content">
+      <p class="pass-label">Hand the device to</p>
+      <h2 id="pass-player-name" class="pass-name"></h2>
+      <p id="pass-subtitle" class="pass-subtitle"></p>
+      <button id="btn-pass-confirm" class="btn-primary btn-large" onclick="confirmPass()">
+        I'M READY
+      </button>
+    </div>
+  </div>
+
+  <!-- ======================================================
+       TURN SCREEN
+       Main gameplay view — current player's private view.
+       Shows hand, HP bars, target selector, action buttons.
+       ====================================================== -->
+  <div id="screen-turn" class="screen">
+    <div class="turn-game-title">DRUNK RISK</div>
+    <div class="turn-topbar">
+      <div id="turn-player-info"></div>
+      <div id="status-badges" class="status-badges"></div>
+    </div>
+    <div id="other-players" class="other-players-row"></div>
+    <div id="battle-log" class="battle-log"></div>
+    <div id="player-hand" class="player-hand"></div>
+    <div id="queued-cards" class="queued-cards"></div>
+    <div id="turn-actions" class="turn-actions">
+      <div id="target-selector" class="target-selector"></div>
+      <div id="turn-error" class="turn-error"></div>
+      <div class="action-buttons">
+        <button id="btn-attack" class="btn-primary" onclick="handleAttack()">ATTACK</button>
+        <button id="btn-heal" class="btn-heal" onclick="handleHeal()">HEAL</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================================================
+       DEFENSE INTERRUPT SCREEN
+       Shown when an attack is incoming. Defender sees their
+       hand filtered to defense cards and chooses a response.
+       ====================================================== -->
+  <div id="screen-defense" class="screen">
+    <div class="defense-header">
+      <p class="defense-label">INCOMING ATTACK</p>
+      <h2 id="defense-player-name" class="defense-name"></h2>
+      <div id="defense-incoming" class="incoming-damage"></div>
+    </div>
+    <div id="defense-hand" class="defense-hand"></div>
+    <div class="defense-footer">
+      <button id="btn-take-hit" class="btn-danger btn-large" onclick="handleDefenseChoice(-1)">
+        TAKE THE HIT
+      </button>
+    </div>
+  </div>
+
+  <!-- ======================================================
+       FINAL STAND SCREEN
+       Dramatic 1v1 roll when a player hits 0 units.
+       No cards or faction abilities apply here.
+       ====================================================== -->
+  <div id="screen-final-stand" class="screen screen-dramatic">
+    <div class="final-stand-content">
+      <div class="dramatic-title">FINAL STAND</div>
+      <div id="final-stand-players" class="final-stand-players"></div>
+      <div id="final-stand-dice" class="dice-row"></div>
+      <button id="btn-final-roll" class="btn-primary btn-large" onclick="resolveFinalStandRoll()">
+        ROLL
+      </button>
+      <div id="final-stand-result" class="final-stand-result"></div>
+    </div>
+  </div>
+
+  <!-- ======================================================
+       WINNER SCREEN
+       Shown when only one player remains alive.
+       ====================================================== -->
+  <div id="screen-winner" class="screen screen-dramatic">
+    <div class="winner-content">
+      <div class="dramatic-title">VICTORY</div>
+      <div id="winner-display" class="winner-display"></div>
+      <button class="btn-secondary btn-large" onclick="resetToSetup()">PLAY AGAIN</button>
+    </div>
+  </div>
+
+  <!-- ======================================================
+       DICE ROLL OVERLAY
+       Appears on top of all screens during any dice roll.
+       Fades in, animates, shows result, then fades out.
+       Activated by doRoll() — never interacted with directly.
+       ====================================================== -->
+  <div id="roll-overlay" class="roll-overlay" aria-hidden="true">
+    <div class="roll-overlay-content">
+      <p id="roll-overlay-label" class="roll-label"></p>
+      <div id="roll-overlay-dice" class="dice-row"></div>
+      <p id="roll-overlay-result" class="roll-result"></p>
+    </div>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
