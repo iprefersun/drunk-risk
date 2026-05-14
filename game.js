@@ -305,6 +305,7 @@ let GAME_STATE = {
     player2Id: null,
     rolls: { p1: [], p2: [] }, // 5 rolls each
     currentRollIndex: 0,
+    pendingRolls: { p1: null, p2: null }, // MP: each player's roll for the current round before reveal
   },
 
   // ── Pass Screen Context ────────────────────────────────────
@@ -435,6 +436,7 @@ function initGame(setupPlayers) {
       player2Id: null,
       rolls: { p1: [], p2: [] },
       currentRollIndex: 0,
+      pendingRolls: { p1: null, p2: null },
     },
     passContext: {
       toPlayerName: '',
@@ -718,8 +720,9 @@ function startTurn() {
     return;
   }
 
-  // Duel of Fates: triggers when 2 players remain and 3 stalemate rounds pass
-  if (getLivingPlayers().length === 2 && GAME_STATE.stalemate.noElimRoundsCount >= 3) {
+  // Duel of Fates: triggers when 2 players remain and 5 stalemate rounds pass.
+  // Never auto-triggers in a 2-player game (started with 2 players).
+  if (GAME_STATE.players.length > 2 && getLivingPlayers().length === 2 && GAME_STATE.stalemate.noElimRoundsCount >= 5) {
     _triggerDuelOfFates();
     return;
   }
@@ -803,9 +806,9 @@ function incrementRoundIfNeeded() {
       p.firstDamageTakenThisRound = false;
     });
     const livingNow = getLivingPlayers();
-    if (livingNow.length === 2) {
+    if (GAME_STATE.players.length > 2 && livingNow.length === 2) {
       GAME_STATE.stalemate.noElimRoundsCount++;
-    } else {
+    } else if (GAME_STATE.players.length > 2) {
       GAME_STATE.stalemate.noElimRoundsCount = 0;
     }
   }
@@ -890,7 +893,7 @@ function renderStatusBadges() {
     parts.push(`<span class="badge badge-fog">☁ Fog (${owner ? owner.name : '?'})</span>`);
   }
 
-  if (getLivingPlayers().length === 2 && GAME_STATE.stalemate.noElimRoundsCount >= 2) {
+  if (GAME_STATE.players.length > 2 && getLivingPlayers().length === 2 && GAME_STATE.stalemate.noElimRoundsCount >= 4) {
     parts.push(`<span class="badge badge-duel-warn">⚔ Duel of Fates next round!</span>`);
   }
 
@@ -2320,7 +2323,7 @@ function _finalStandChallengerLost() {
 // DUEL OF FATES
 // ============================================================
 
-// Triggered from startTurn() when 2 players remain and noElimRoundsCount >= 3.
+// Triggered from startTurn() when 2 players remain and noElimRoundsCount >= 5.
 function _triggerDuelOfFates() {
   const living = getLivingPlayers();
   GAME_STATE.duelOfFates = {
@@ -2330,6 +2333,7 @@ function _triggerDuelOfFates() {
     rolls:            { p1: [], p2: [] },
     currentRollIndex: 0,
     suddenDeath:      false,
+    pendingRolls:     { p1: null, p2: null },
   };
   logEvent('⚔ DUEL OF FATES — the stalemate ends here!');
   _showDuelOfFatesScreen();
