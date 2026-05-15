@@ -37,6 +37,9 @@ let _origShowScreen;
 // Prevents calling _mpRevealDuelRound twice for the same round.
 let _mpDuelRevealKey = null;
 
+// Tracks the last TOR rolling-IDs array so we don't re-trigger the animation.
+let _mpLastTorRollingIds = null;
+
 // ============================================================
 // BOOT
 // ============================================================
@@ -231,6 +234,28 @@ function _injectStyles() {
       font-size: 1.5rem;
       letter-spacing: 0.14em;
       color: var(--text);
+    }
+
+    /* Non-blocking amber banner that replaces the full-screen overlay */
+    .mp-wait-banner {
+      position: fixed; top: 0; left: 0; right: 0; z-index: 150;
+      background: rgba(217, 119, 6, 0.12);
+      border-bottom: 1px solid var(--amber);
+      padding: 8px 16px;
+      display: flex; align-items: center; gap: 10px;
+    }
+    .mp-wait-banner-spinner {
+      width: 14px; height: 14px;
+      border: 2px solid rgba(217, 119, 6, 0.3);
+      border-top-color: var(--amber);
+      border-radius: 50%;
+      animation: _mp_spin 0.9s linear infinite;
+      flex-shrink: 0;
+    }
+    .mp-wait-banner-text {
+      font-size: 0.7rem;
+      color: var(--amber);
+      letter-spacing: 0.1em;
     }
   `;
   document.head.appendChild(el);
@@ -485,9 +510,9 @@ function _onGameStarted(savedState) {
   document.getElementById('mp-overlay').classList.add('mp-hidden');
 
   if (MP.isHost) {
-    startTurn();  // host drives the first turn; the pass-screen hook broadcasts it
+    _startTurnOrderRoll();  // host drives TOR; the hook broadcasts each round
   } else {
-    _showWaitingOverlay(GAME_STATE.players[0] ? GAME_STATE.players[0].name : '…');
+    _renderWaitingView(GAME_STATE.players[0] ? GAME_STATE.players[0].name : '…');
   }
 }
 
@@ -497,9 +522,32 @@ function _onGameStarted(savedState) {
 function _applyRemoteState(savedState) {
   _deserializeState(savedState);
 
+  // Turn Order Roll phase: non-host shows the TOR overlay with host-rolled dice
+  if (GAME_STATE.phase === 'turnOrderRoll' && !MP.isHost) {
+    const rollingIds = GAME_STATE.torRollingIds;
+    if (rollingIds) {
+      const key = JSON.stringify(rollingIds);
+      if (key !== JSON.stringify(_mpLastTorRollingIds)) {
+        _mpLastTorRollingIds = rollingIds;
+        const newRolls = {};
+        rollingIds.forEach(id => { newRolls[id] = GAME_STATE.turnOrderRolls[id]; });
+        _showTorOverlay(rollingIds, newRolls);
+      }
+    }
+    return;
+  }
+
+  // Once phase leaves turnOrderRoll, remove TOR overlay on non-host
+  if (GAME_STATE.phase !== 'turnOrderRoll') {
+    const torEl = document.getElementById('tor-overlay');
+    if (torEl) torEl.remove();
+    _mpLastTorRollingIds = null;
+  }
+
   // Winner: show winner screen without re-triggering our hook
   if (GAME_STATE.phase === 'winner') {
     _removeWaitingOverlay();
+    _removeWaitingBanner();
     const duelEl = document.getElementById('duel-screen');
     if (duelEl) duelEl.remove();
     renderWinnerScreen();
@@ -512,6 +560,7 @@ function _applyRemoteState(savedState) {
     const dof = GAME_STATE.duelOfFates;
     if (!document.getElementById('duel-screen')) {
       _removeWaitingOverlay();
+      _removeWaitingBanner();
       _showDuelOfFatesScreen();
       _mpInitDuelScreen();
     }
@@ -528,13 +577,14 @@ function _applyRemoteState(savedState) {
   const toName = GAME_STATE.passContext && GAME_STATE.passContext.toPlayerName;
 
   if (toName === MP.myPlayerName) {
-    // It's my turn — auto-confirm (skip the physical pass screen)
+    // It's my turn — remove banner and auto-confirm
     _removeWaitingOverlay();
+    _removeWaitingBanner();
     if (GAME_STATE.passContext.onConfirm) {
       GAME_STATE.passContext.onConfirm();
     }
   } else {
-    _showWaitingOverlay(toName || '…');
+    _renderWaitingView(toName || '…');
   }
 }
 
@@ -819,6 +869,21 @@ function _installHooks() {
       _pushState();
     }
   };
+
+  // Turn Order Roll: host-only — push rolled values so non-host animates the same dice.
+  // Non-host is entirely driven by _applyRemoteState; block local re-rolls and finalization.
+  const _origRunTorRound = window._runTorRound;
+  window._runTorRound = function(rollingIds) {
+    if (MP.enabled && !MP.isHost) return;
+    _origRunTorRound(rollingIds);
+    if (MP.enabled) _pushState();
+  };
+
+  const _origFinalizeTurnOrder = window._finalizeTurnOrder;
+  window._finalizeTurnOrder = function() {
+    if (MP.enabled && !MP.isHost) return;  // overlay cleared by _applyRemoteState
+    _origFinalizeTurnOrder();
+  };
 }
 
 // ============================================================
@@ -838,7 +903,7 @@ function _handlePassScreen() {
     confirmPass();  // calls passContext.onConfirm — shows the right screen locally
   } else {
     setPassScreen();  // keep DOM text in sync even though the screen won't show
-    _showWaitingOverlay(toName || '…');
+    _renderWaitingView(toName || '…');
   }
 }
 
@@ -861,6 +926,96 @@ function _showWaitingOverlay(playerName) {
 function _removeWaitingOverlay() {
   const el = document.getElementById('mp-wait-overlay');
   if (el) el.remove();
+  _removeWaitingBanner();
+}
+
+// ============================================================
+// WAITING VIEW — non-blocking board state while opponent acts
+// ============================================================
+
+// Shows the turn screen as a live spectator view for this device.
+// Renders my player's info + hand (face-up, non-interactive), all other
+// players' summary rows, and the battle log. Hides action buttons.
+// An amber banner replaces the old full-screen blocking overlay.
+function _renderWaitingView(activePlayerName) {
+  _removeWaitingOverlay();
+
+  const me = GAME_STATE.players.find(p => p.name === MP.myPlayerName);
+  if (!me) {
+    // Spectator fallback: just show the banner on whatever screen is active
+    _showWaitingBanner(activePlayerName);
+    return;
+  }
+
+  _origShowScreen('screen-turn');
+
+  // Topbar: my info
+  const numTag = me.turnOrder ? `<span class="tp-num">#${me.turnOrder}</span>` : '';
+  document.getElementById('turn-player-info').innerHTML = `
+    <div class="tp-row">
+      ${numTag}<span class="tp-name">${me.name}</span>
+      <span class="tp-faction">${me.faction}</span>
+    </div>
+    ${renderSoldiers(me, false)}
+    <div class="tp-hp">
+      ${renderHPBar(me.units, 20)}
+      <span class="tp-units">${me.units}/20</span>
+    </div>
+  `;
+
+  renderStatusBadges();
+
+  // All other players in the summary row
+  const others = GAME_STATE.players.filter(p => p.id !== me.id);
+  document.getElementById('other-players').innerHTML =
+    others.map(renderPlayerSummaryRow).join('');
+
+  renderBattleLog();
+
+  // Hand face-up but non-interactive
+  const handEl = document.getElementById('player-hand');
+  handEl.innerHTML = me.hand.length > 0
+    ? me.hand.map((card, i) => renderCardComponent(card, i, 'hand')).join('')
+    : '<p class="hand-empty">No cards in hand</p>';
+  handEl.style.pointerEvents = 'none';
+  handEl.style.opacity       = '0.75';
+
+  // Clear queued cards, target selector, turn error
+  document.getElementById('queued-cards').innerHTML      = '';
+  document.getElementById('target-selector').innerHTML   = '';
+  const errEl = document.getElementById('turn-error');
+  if (errEl) errEl.textContent = '';
+
+  // Hide action buttons
+  const actBtns = document.querySelector('#screen-turn .action-buttons');
+  if (actBtns) actBtns.style.display = 'none';
+
+  _showWaitingBanner(activePlayerName);
+}
+
+function _showWaitingBanner(playerName) {
+  _removeWaitingBanner();
+  const div = document.createElement('div');
+  div.id        = 'mp-wait-banner';
+  div.className = 'mp-wait-banner';
+  div.innerHTML = `
+    <div class="mp-wait-banner-spinner"></div>
+    <div class="mp-wait-banner-text">Waiting for ${playerName} to take their turn…</div>
+  `;
+  document.body.appendChild(div);
+  // Push screen content below the banner
+  const screenEl = document.querySelector('.screen.active');
+  if (screenEl) screenEl.style.paddingTop = '40px';
+}
+
+function _removeWaitingBanner() {
+  const el = document.getElementById('mp-wait-banner');
+  if (el) {
+    el.remove();
+    // Restore screen padding
+    const screenEl = document.querySelector('.screen.active');
+    if (screenEl) screenEl.style.paddingTop = '';
+  }
 }
 
 // ============================================================

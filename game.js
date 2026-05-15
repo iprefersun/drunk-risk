@@ -379,6 +379,7 @@ function initGame(setupPlayers) {
     lastAttackTargetId: null,
     nextAttackBonus: 0,
     gambitPool: 0,
+    turnOrder: 0,   // set after the pre-game turn-order roll
   }));
 
   GAME_STATE = {
@@ -445,6 +446,8 @@ function initGame(setupPlayers) {
     },
     battleLog: [],
     winnerId: null,
+    turnOrderRolls: null,   // { [playerId]: roll } during pre-game roll; null otherwise
+    torRollingIds:  null,   // player IDs currently rolling this TOR round
   };
 
   // Deal 2 starting cards to each player
@@ -628,7 +631,7 @@ function handleStartGame() {
   _clearSetupError();
   initGame(data);
 
-  startTurn();
+  _startTurnOrderRoll();
 }
 
 // ============================================================
@@ -684,6 +687,121 @@ function _createFactionOptions() {
   return Object.keys(FACTIONS)
     .map(name => `<option value="${name}">${name}</option>`)
     .join('');
+}
+
+// ============================================================
+// TURN ORDER ROLL
+// Shown once at game start. All players roll d6 simultaneously;
+// highest goes first. Tied-for-first players re-roll until clear.
+// ============================================================
+
+function _startTurnOrderRoll() {
+  GAME_STATE.phase         = 'turnOrderRoll';
+  GAME_STATE.turnOrderRolls = {};
+  _runTorRound(GAME_STATE.players.map(p => p.id));
+}
+
+// Pre-rolls dice for rollingIds, stores in state, then animates.
+function _runTorRound(rollingIds) {
+  const newRolls = {};
+  rollingIds.forEach(id => { newRolls[id] = rollDie(6); });
+  Object.assign(GAME_STATE.turnOrderRolls, newRolls);
+  GAME_STATE.torRollingIds = rollingIds;
+  _showTorOverlay(rollingIds, newRolls);
+}
+
+// Creates / re-creates the turn-order overlay and animates dice.
+function _showTorOverlay(rollingIds, newRolls) {
+  const existing = document.getElementById('tor-overlay');
+  if (existing) existing.remove();
+
+  const isTie = rollingIds.length < GAME_STATE.players.length;
+
+  const playerCards = GAME_STATE.players.map(p => {
+    const rolling = rollingIds.includes(p.id);
+    const prev    = GAME_STATE.turnOrderRolls[p.id];
+    return `
+      <div style="display:flex;flex-direction:column;align-items:center;gap:4px;min-width:64px">
+        <div class="fs-player-name" style="font-size:0.75rem">${p.name}</div>
+        <div id="tor-die-${p.id}" class="dice-face">${!rolling && prev ? renderPips(prev) : ''}</div>
+        <div id="tor-val-${p.id}" style="font-size:1.3rem;font-family:var(--font-title);color:var(--amber)">${!rolling && prev ? prev : '—'}</div>
+      </div>`;
+  }).join('');
+
+  const div = document.createElement('div');
+  div.id        = 'tor-overlay';
+  div.className = 'screen screen-dramatic active';
+  div.style.cssText = 'position:fixed;inset:0;z-index:250';
+  div.innerHTML = `
+    <div class="final-stand-content">
+      <div class="dramatic-title">${isTie ? 'TIEBREAKER' : 'TURN ORDER ROLL'}</div>
+      <div style="font-size:0.72rem;color:var(--text-muted);letter-spacing:0.1em;margin-bottom:16px">
+        ${isTie ? 'Tied players roll again!' : 'Highest roll goes first'}
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:16px;justify-content:center;margin-bottom:16px">
+        ${playerCards}
+      </div>
+      <div id="tor-result" class="final-stand-result" style="min-height:2.2em"></div>
+      <button id="btn-tor-continue" class="btn-primary btn-large" style="display:none"
+              onclick="_finalizeTurnOrder()">LET'S PLAY</button>
+    </div>
+  `;
+  document.body.appendChild(div);
+
+  // Animate dice for rolling players
+  let settled = 0;
+  rollingIds.forEach(id => {
+    const dieEl = document.getElementById(`tor-die-${id}`);
+    animateDice(dieEl, newRolls[id], 6, () => {
+      document.getElementById(`tor-val-${id}`).textContent = newRolls[id];
+      settled++;
+      if (settled === rollingIds.length) _onTorRoundComplete();
+    }, 'left');
+  });
+}
+
+function _onTorRoundComplete() {
+  const rolls    = GAME_STATE.turnOrderRolls;
+  const maxRoll  = Math.max(...Object.values(rolls));
+  const tiedIds  = Object.keys(rolls).filter(id => rolls[id] === maxRoll);
+  const resultEl = document.getElementById('tor-result');
+
+  if (tiedIds.length > 1) {
+    const names = tiedIds.map(id => getPlayerById(id).name).join(' & ');
+    if (resultEl) resultEl.textContent = `${names} tied at ${maxRoll}! Rolling again…`;
+    setTimeout(() => _runTorRound(tiedIds), 1800);
+  } else {
+    _showTurnOrderResult(tiedIds[0]);
+  }
+}
+
+// Reorders GAME_STATE.players so firstPlayerId is index 0 (wraps original order),
+// assigns turnOrder 1–N, then shows the final order and CONTINUE button.
+function _showTurnOrderResult(firstPlayerId) {
+  const winIdx   = GAME_STATE.players.findIndex(p => p.id === firstPlayerId);
+  const reordered = GAME_STATE.players.map(
+    (_, i) => GAME_STATE.players[(winIdx + i) % GAME_STATE.players.length]
+  );
+  GAME_STATE.players  = reordered;
+  GAME_STATE.turnIndex = 0;
+  GAME_STATE.players.forEach((p, i) => { p.turnOrder = i + 1; });
+
+  const orderText = GAME_STATE.players.map(p => `#${p.turnOrder} ${p.name}`).join(' → ');
+  const resultEl  = document.getElementById('tor-result');
+  if (resultEl) resultEl.textContent = `Turn Order: ${orderText}`;
+
+  const btn = document.getElementById('btn-tor-continue');
+  if (btn) btn.style.display = '';
+}
+
+// Called when the CONTINUE button is tapped on the TOR overlay.
+function _finalizeTurnOrder() {
+  const overlay = document.getElementById('tor-overlay');
+  if (overlay) overlay.remove();
+  GAME_STATE.phase         = 'pass';
+  GAME_STATE.turnOrderRolls = null;
+  GAME_STATE.torRollingIds  = null;
+  startTurn();
 }
 
 // ============================================================
@@ -833,10 +951,17 @@ function renderTurnScreen() {
   const player  = getPlayerById(GAME_STATE.turn.currentPlayerId);
   const isEven  = GAME_STATE.round % 2 === 0;
 
+  // ── Restore elements that waiting view may have suppressed ──
+  const _actionBtnsEl = document.querySelector('#screen-turn .action-buttons');
+  if (_actionBtnsEl) _actionBtnsEl.style.display = '';
+  const _handEl = document.getElementById('player-hand');
+  if (_handEl) { _handEl.style.pointerEvents = ''; _handEl.style.opacity = ''; }
+
   // ── Topbar: current player name, faction, soldiers, HP ───
+  const numTag = player.turnOrder ? `<span class="tp-num">#${player.turnOrder}</span>` : '';
   document.getElementById('turn-player-info').innerHTML = `
     <div class="tp-row">
-      <span class="tp-name">${player.name}</span>
+      ${numTag}<span class="tp-name">${player.name}</span>
       <span class="tp-faction">${player.faction}</span>
     </div>
     ${renderSoldiers(player, false)}
@@ -901,23 +1026,37 @@ function renderStatusBadges() {
 }
 
 // Renders portrait-card target buttons for all living non-self players.
+// When Fog of War is active the selector is hidden and replaced with a notice.
 function renderTargetSelector() {
+  const selectorEl = document.getElementById('target-selector');
+
+  if (GAME_STATE.fog.active) {
+    selectorEl.innerHTML = `
+      <div style="text-align:center;padding:10px 14px;color:var(--text-muted);
+                  font-size:0.82rem;letter-spacing:0.06em;border:1px dashed var(--border);
+                  border-radius:8px;margin:4px 0">
+        🌫️ FOG OF WAR ACTIVE — target is random
+      </div>`;
+    return;
+  }
+
   const selectedId = GAME_STATE.turn.selectedTargetId;
   const targets    = getLivingPlayers().filter(
     p => p.id !== GAME_STATE.turn.currentPlayerId
   );
 
-  document.getElementById('target-selector').innerHTML = targets
+  selectorEl.innerHTML = targets
     .map(p => {
       const pct    = Math.round((p.units / 20) * 100);
       const barCls = pct <= 20 ? 'danger' : pct <= 50 ? 'low' : '';
       const sel    = selectedId === p.id;
+      const numTag = p.turnOrder ? `<span style="opacity:0.6;font-size:0.7em">#${p.turnOrder} </span>` : '';
       return `
         <button
           class="target-btn portrait-card${sel ? ' selected' : ''}"
           onclick="selectTarget('${p.id}')"
         >
-          <div class="portrait-name">${p.name}</div>
+          <div class="portrait-name">${numTag}${p.name}</div>
           <div class="portrait-faction">${p.faction}</div>
           ${renderSoldiers(p, true)}
           <div class="hp-bar-wrap">
@@ -995,9 +1134,10 @@ function renderPlayerSummaryRow(player) {
   const barCls  = pct <= 20 ? 'danger' : pct <= 50 ? 'low' : '';
   const elimCls = player.isEliminated ? 'ps-eliminated' : '';
 
+  const psNum = player.turnOrder ? `<span class="ps-num">#${player.turnOrder}</span>` : '';
   return `
     <div class="player-summary ${elimCls}">
-      <div class="ps-name">${player.name}</div>
+      <div class="ps-name">${psNum}${player.name}</div>
       <div class="ps-faction">${player.faction}</div>
       ${renderSoldiers(player, true)}
       ${!player.isEliminated ? `
@@ -1019,21 +1159,23 @@ function renderPlayerSummaryRow(player) {
 function handleAttack() {
   if (GAME_STATE.turn.hasAttacked || GAME_STATE.turn.hasHealed) return;
 
-  const targetId = GAME_STATE.turn.selectedTargetId;
-  if (!targetId) {
-    _showTurnError('Select a target first.');
-    return;
-  }
-
   const attacker = getPlayerById(GAME_STATE.turn.currentPlayerId);
-  let target     = getPlayerById(targetId);
+  let target;
+  let intendedTargetId;
 
-  // Fog redirect: pick a random living non-self player as the actual target
   if (GAME_STATE.fog.active) {
+    // Fog of War: auto-pick a random living non-self target — no manual selection
     const fogPool = getLivingPlayers().filter(p => p.id !== attacker.id);
-    const fogTo   = fogPool[Math.floor(Math.random() * fogPool.length)];
-    if (fogTo.id !== target.id) logEvent(`☁ Fog redirected attack to ${fogTo.name}!`);
-    target = fogTo;
+    target = fogPool[Math.floor(Math.random() * fogPool.length)];
+    intendedTargetId = target.id;
+    logEvent(`🌫️ Fog of War — random target: ${target.name}!`);
+  } else {
+    intendedTargetId = GAME_STATE.turn.selectedTargetId;
+    if (!intendedTargetId) {
+      _showTurnError('Select a target first.');
+      return;
+    }
+    target = getPlayerById(intendedTargetId);
   }
 
   _setActionsEnabled(false);
@@ -1042,7 +1184,8 @@ function handleAttack() {
   GAME_STATE.attackContext = {
     attackerId: attacker.id,
     targetId: target.id,
-    intendedTargetId: targetId,   // original selection before fog redirect
+    intendedTargetId,
+    fogAttack: GAME_STATE.fog.active,  // flag for overlay label
     dieRoll: 0,
     dieSides: 6,
     bonusDamage: 0,
@@ -1281,6 +1424,7 @@ function logEvent(message) {
 
 // Updates the #battle-log DOM element with current log entries.
 // The newest entry gets the log-new class for a brief highlight.
+// Player names are prefixed with their turn-order number at render time.
 function renderBattleLog() {
   const el = document.getElementById('battle-log');
   if (!el) return;
@@ -1290,9 +1434,21 @@ function renderBattleLog() {
     return;
   }
 
+  // Build name→"#N Name" substitution list, longest-name-first to avoid
+  // substring clobbering. Use word-boundary regex so "Ali" ≠ "Alice".
+  const subs = [...GAME_STATE.players]
+    .filter(p => p.turnOrder)
+    .sort((a, b) => b.name.length - a.name.length)
+    .map(p => ({
+      re: new RegExp(`\\b${p.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g'),
+      to: `#${p.turnOrder} ${p.name}`,
+    }));
+
+  const tag = msg => subs.reduce((s, { re, to }) => s.replace(re, to), msg);
+
   el.innerHTML = GAME_STATE.battleLog
     .map((msg, i) =>
-      `<div class="log-entry${i === 0 ? ' log-new' : ''}">${msg}</div>`
+      `<div class="log-entry${i === 0 ? ' log-new' : ''}">${tag(msg)}</div>`
     )
     .join('');
 }
@@ -1718,8 +1874,9 @@ function _showKamikazePrompt(maxSacrifice, onChoice) {
 // Rolls dice, applies all passives + roll abilities, then routes to defense.
 function _executeAttackRoll(attacker, target, loveTapCount) {
   let _roll = 0;
+  const _fogLabel = GAME_STATE.attackContext.fogAttack ? '🌫️ Target: ' : '';
   doRoll(
-    `${attacker.name} attacks ${target.name}!`,
+    `${_fogLabel}${attacker.name} attacks ${target.name}!`,
     6, 1,
     ([roll]) => {
       _roll = roll;
